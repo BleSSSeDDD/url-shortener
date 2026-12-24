@@ -30,7 +30,7 @@ ssh -t user@<host> "echo 'user ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d
 ## Layout
 
 ```
-ansible.cfg                     default inventory, YAML output, pipelining, vault password file
+ansible.cfg                     default inventory, YAML output, pipelining
 inventory.yml                   hosts and connection settings
 url_shortener_playbook.yml      entry point
 group_vars/
@@ -56,13 +56,11 @@ roles/
 Secrets live in `group_vars/url_shortener/vault.yml`, encrypted with `ansible-vault`.
 The encrypted file is committed; the password is not.
 
-Create the password file outside the repository:
+Point Ansible at the existing vault password file before deployment:
 
 ```bash
-openssl rand -base64 32 > ~/.vault_pass && chmod 600 ~/.vault_pass
+export ANSIBLE_VAULT_PASSWORD_FILE="$HOME/.vault_pass"
 ```
-
-`ansible.cfg` already points at it, so no `--ask-vault-pass` is needed.
 
 Working with the vault:
 

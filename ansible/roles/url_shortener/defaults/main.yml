@@ -1,10 +1,10 @@
 ---
-postgres_host: postgres
-postgres_port: 5432
-postgres_user: postgres
-postgres_password: ""
-postgres_db: urls_and_codes
-redis_host: redis
-redis_port: 6379
-app_dir: /opt/url_shortener
-src_dir: "{{ playbook_dir }}/.."
+url_shortener_postgres_host: "{{ postgres_host | default('postgres') }}"
+url_shortener_postgres_port: "{{ postgres_port | default(5432) }}"
+url_shortener_postgres_user: "{{ postgres_user | default('postgres') }}"
+url_shortener_postgres_password: "{{ postgres_password | default('') }}"
+url_shortener_postgres_db: "{{ postgres_db | default('urls_and_codes') }}"
+url_shortener_redis_host: "{{ redis_host | default('redis') }}"
+url_shortener_redis_port: "{{ redis_port | default(6379) }}"
+url_shortener_app_dir: "{{ app_dir | default('/opt/url_shortener') }}"
+url_shortener_src_dir: "{{ src_dir | default(playbook_dir ~ '/..') }}"
