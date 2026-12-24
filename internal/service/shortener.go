@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"time"
 
 	"github.com/BleSSSeDDD/url-shortener/internal/handlers"
 	"github.com/BleSSSeDDD/url-shortener/internal/metrics"
@@ -16,6 +15,9 @@ import (
 	"github.com/lib/pq"
 	"golang.org/x/sync/singleflight"
 )
+
+// ErrCacheMiss means the cache responded but has no entry for the code.
+var ErrCacheMiss = errors.New("cache miss")
 
 type CacheGetter interface {
 	GetFromCache(ctx context.Context, code string) (string, error)
@@ -89,11 +91,9 @@ func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string
 			// Success: either a new pair was inserted, or the url already existed and
 			// ON CONFLICT (url) returned its existing code.
 			// Best effort only: the link is already durable in PostgreSQL.
-			cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-			if err := u.cacheSetter.AddToCache(cacheCtx, resultCode, url); err != nil {
+			if err := u.cacheSetter.AddToCache(ctx, resultCode, url); err != nil {
 				log.Printf("failed to cache shortened URL: %v", err)
 			}
-			cancel()
 			metrics.URLsShortenedTotal.Inc()
 			return resultCode, nil
 		}
@@ -121,7 +121,17 @@ func (u *urlShortener) Get(ctx context.Context, shortCode string) (originalURL s
 	metrics.CacheRequests.WithLabelValues("miss").Inc()
 
 	code, singleflightError, _ := u.group.Do(shortCode, func() (any, error) {
-		return u.storageGetter.GetURLFromCode(ctx, shortCode)
+		url, dbErr := u.storageGetter.GetURLFromCode(ctx, shortCode)
+		if dbErr != nil {
+			return "", dbErr
+		}
+		// Only refill a healthy cache, once per group of concurrent requests.
+		if errors.Is(err, ErrCacheMiss) {
+			if cacheErr := u.cacheSetter.AddToCache(ctx, shortCode, url); cacheErr != nil {
+				log.Printf("failed to store the value in cache: %v", cacheErr)
+			}
+		}
+		return url, nil
 	})
 
 	if singleflightError != nil {
@@ -131,10 +141,6 @@ func (u *urlShortener) Get(ctx context.Context, shortCode string) (originalURL s
 	originalURL, ok := code.(string)
 	if !ok {
 		return "", fmt.Errorf("could not assert the singleflight result to a string")
-	}
-
-	if addToCacheErr := u.cacheSetter.AddToCache(ctx, shortCode, originalURL); addToCacheErr != nil {
-		log.Printf("failed to store the value in cache: %v", addToCacheErr)
 	}
 
 	return originalURL, nil

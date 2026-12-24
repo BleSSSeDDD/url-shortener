@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/BleSSSeDDD/url-shortener/internal/metrics"
@@ -31,7 +30,7 @@ func TestGetRecordsCacheHitMiss(t *testing.T) {
 
 	// --- cache miss: the cache errored, the value comes from the database ---
 	mg2 := new(MockCacheGetter)
-	mg2.On("GetFromCache", mock.Anything, "xyz").Return("", errors.New("cache miss"))
+	mg2.On("GetFromCache", mock.Anything, "xyz").Return("", ErrCacheMiss)
 	ms2 := new(MockCacheSetter)
 	ms2.On("AddToCache", mock.Anything, "xyz", "https://go.dev").Return(nil)
 	sg2 := new(MockStorageGetter)

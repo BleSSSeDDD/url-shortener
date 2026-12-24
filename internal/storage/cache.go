@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/BleSSSeDDD/url-shortener/internal/service"
@@ -10,7 +11,7 @@ import (
 
 // TTL and timeout used for Redis requests.
 const (
-	RedisTimeout = 1 * time.Second
+	RedisTimeout = 50 * time.Millisecond
 	RedisTTL     = 60 * time.Second
 )
 
@@ -40,11 +41,9 @@ func (cache *cache) GetFromCache(parentCtx context.Context, code string) (url st
 	ctx, cancel := context.WithTimeout(parentCtx, RedisTimeout)
 	defer cancel()
 
-	response := cache.rdb.Get(ctx, code)
-
-	if response.Err() != nil {
-		return "", response.Err()
+	url, err = cache.rdb.Get(ctx, code).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", service.ErrCacheMiss
 	}
-
-	return response.Val(), nil
+	return url, err
 }
