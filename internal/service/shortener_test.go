@@ -98,11 +98,12 @@ func (m *MockStorageSetter) SetNewPair(ctx context.Context, url string, code str
 
 func TestSetNewURL(t *testing.T) {
 	tests := []struct {
-		name      string
-		url       string
-		mockCode  string
-		mockError error
-		wantError bool
+		name       string
+		url        string
+		mockCode   string
+		mockError  error
+		cacheError error
+		wantError  bool
 	}{
 		{
 			name:      "created successfully",
@@ -110,6 +111,12 @@ func TestSetNewURL(t *testing.T) {
 			mockCode:  "abc123",
 			mockError: nil,
 			wantError: false,
+		},
+		{
+			name:       "redis failure keeps the stored link",
+			url:        "https://example.com",
+			mockCode:   "cached",
+			cacheError: errors.New("unavailable"),
 		},
 		{
 			name:      "database error",
@@ -130,6 +137,9 @@ func TestSetNewURL(t *testing.T) {
 			// Stub out the remaining dependencies
 			mockGetter := new(MockCacheGetter)
 			mockSetter := new(MockCacheSetter)
+			if !tt.wantError {
+				mockSetter.On("AddToCache", mock.Anything, tt.mockCode, tt.url).Return(tt.cacheError).Once()
+			}
 			mockStorageGetter := new(MockStorageGetter)
 
 			_, setter := NewURLShortener(
@@ -148,6 +158,7 @@ func TestSetNewURL(t *testing.T) {
 				assert.Equal(t, tt.mockCode, code)
 			}
 
+			mockSetter.AssertExpectations(t)
 			mockStorageSetter.AssertExpectations(t)
 		})
 	}
@@ -165,15 +176,13 @@ func TestSetCodeCollisionRetries(t *testing.T) {
 	mockStorageSetter.On("SetNewPair", mock.Anything, "https://example.com", mock.AnythingOfType("string")).
 		Return("abc123", nil).Once()
 
-	_, setter := NewURLShortener(
-		new(MockCacheGetter),
-		new(MockCacheSetter),
-		new(MockStorageGetter),
-		mockStorageSetter,
-	)
+	cache := new(MockCacheSetter)
+	cache.On("AddToCache", mock.Anything, "abc123", "https://example.com").Return(nil).Once()
+	_, setter := NewURLShortener(new(MockCacheGetter), cache, new(MockStorageGetter), mockStorageSetter)
 
 	code, err := setter.Set(context.Background(), "https://example.com")
 
+	cache.AssertExpectations(t)
 	assert.NoError(t, err)
 	assert.Equal(t, "abc123", code)
 	mockStorageSetter.AssertNumberOfCalls(t, "SetNewPair", 2)
@@ -232,7 +241,7 @@ func TestGetURL(t *testing.T) {
 			name:           "from database (cache miss)",
 			code:           "abc123",
 			cacheResult:    "",
-			cacheError:     errors.New("cache miss"),
+			cacheError:     ErrCacheMiss,
 			storageResult:  "https://example.com",
 			storageError:   nil,
 			expectedURL:    "https://example.com",
@@ -240,10 +249,17 @@ func TestGetURL(t *testing.T) {
 			wantError:      false,
 		},
 		{
+			name:          "redis timeout skips cache refill",
+			code:          "abc123",
+			cacheError:    context.DeadlineExceeded,
+			storageResult: "https://example.com",
+			expectedURL:   "https://example.com",
+		},
+		{
 			name:           "not found",
 			code:           "notfound",
 			cacheResult:    "",
-			cacheError:     errors.New("cache miss"),
+			cacheError:     ErrCacheMiss,
 			storageResult:  "",
 			storageError:   errors.New("not found"),
 			expectedURL:    "",
