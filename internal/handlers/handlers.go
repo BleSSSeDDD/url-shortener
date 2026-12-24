@@ -3,14 +3,17 @@ package handlers
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -21,7 +24,7 @@ const maxURLLength = 500
 
 // validateURL reports whether s is a well-formed http(s) URL of acceptable length.
 func validateURL(raw string) error {
-	if len(raw) > maxURLLength {
+	if utf8.RuneCountInString(raw) > maxURLLength {
 		return fmt.Errorf("URL is longer than %d characters", maxURLLength)
 	}
 
@@ -34,7 +37,7 @@ func validateURL(raw string) error {
 		return fmt.Errorf("disallowed scheme %q: only http and https are accepted", parsed.Scheme)
 	}
 
-	if parsed.Host == "" {
+	if parsed.Hostname() == "" {
 		return errors.New("URL has no host")
 	}
 
@@ -136,15 +139,16 @@ func (s *shortenerServer) redirectHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	log.Printf("looking up code: %s\n", shortCode)
-
 	originalURL, err := s.shortenerGetter.Get(r.Context(), shortCode)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
 	}
-
-	log.Printf("redirecting %s to %s\n", shortCode, originalURL)
+	if err != nil {
+		log.Printf("failed to look up short code: %v", err)
+		http.Error(w, "Server error", http.StatusInternalServerError)
+		return
+	}
 
 	http.Redirect(w, r, originalURL, http.StatusFound)
 }
@@ -194,32 +198,40 @@ func (s *shortenerServer) healthAPIHandler(w http.ResponseWriter, _ *http.Reques
 	}
 }
 
+func writeAPIError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(map[string]string{"error": message}); err != nil {
+		log.Printf("failed to encode API error: %v", err)
+	}
+}
+
 func (s *shortenerServer) shortenAPIHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"only POST allowed"}`, http.StatusMethodNotAllowed)
+		writeAPIError(w, http.StatusMethodNotAllowed, "only POST allowed")
 		return
 	}
 
 	var req ShortenRequest
-	err := json.NewDecoder(r.Body).Decode(&req)
-	if err != nil {
-		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&req); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		writeAPIError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 
 	if req.URL == "" {
-		http.Error(w, `{"error":"url required"}`, http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "url required")
 		return
 	}
 
 	if err := validateURL(req.URL); err != nil {
-		http.Error(w, `{"error":"invalid url"}`, http.StatusBadRequest)
+		writeAPIError(w, http.StatusBadRequest, "invalid url")
 		return
 	}
 
 	code, err := s.shortenerSetter.Set(r.Context(), req.URL)
 	if err != nil {
-		http.Error(w, `{"error":"server error"}`, http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "server error")
 		return
 	}
 

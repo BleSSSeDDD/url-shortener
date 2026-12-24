@@ -149,6 +149,8 @@ func TestShortenRejectsBadInput(t *testing.T) {
 	}{
 		{"empty url", `{"url":""}`},
 		{"broken json", `{"url":`},
+		{"trailing data", `{"url":"https://example.com"} {}`},
+		{"port without host", `{"url":"http://:8080/path"}`},
 		{"javascript scheme", `{"url":"javascript:alert(1)"}`},
 		{"no scheme", `{"url":"example.com"}`},
 	}
@@ -161,6 +163,9 @@ func TestShortenRejectsBadInput(t *testing.T) {
 			}
 			defer resp.Body.Close()
 
+			if !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+				t.Errorf("expected JSON error, got %q", resp.Header.Get("Content-Type"))
+			}
 			if resp.StatusCode != http.StatusBadRequest {
 				t.Errorf("expected 400, got %d", resp.StatusCode)
 			}
