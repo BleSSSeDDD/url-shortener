@@ -19,8 +19,8 @@ go test ./...
 BASE_URL=http://localhost go test -tags=e2e ./test/e2e
 ```
 
-`k6 run test/load.js` · Local API, 10 VUs, median of 7 runs vs `5729a10`.
-First redirect p95 2.36→0.93 ms, creation 5.49→5.54 ms.
+`k6 run test/load.js` · Local first redirect p95 vs `5729a10`.
+10 VUs/30s 3.39→1.62ms · Redis paused (5 VUs) 2016→56ms.
 
 [Grafana](http://localhost:3000) · [Prometheus](http://localhost:9090) · [Metrics](docs/monitoring.md) · [Ansible deployment](ansible/README.md)
 
