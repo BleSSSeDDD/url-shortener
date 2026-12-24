@@ -15,7 +15,7 @@ func getEnv(key string, defaultValue string) string {
 
 // GetConnectionStringPostgres returns the PostgreSQL connection string.
 func GetConnectionStringPostgres() string {
-	connectString := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
+	connectString := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable binary_parameters=yes",
 		getEnv("DB_HOST", "postgres"),
 		getEnv("DB_PORT", "5432"),
 		getEnv("DB_USER", "postgres"),

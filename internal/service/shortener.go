@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"time"
 
 	"github.com/BleSSSeDDD/url-shortener/internal/handlers"
 	"github.com/BleSSSeDDD/url-shortener/internal/metrics"
@@ -87,6 +88,12 @@ func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string
 		if seterr == nil {
 			// Success: either a new pair was inserted, or the url already existed and
 			// ON CONFLICT (url) returned its existing code.
+			// Best effort only: the link is already durable in PostgreSQL.
+			cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			if err := u.cacheSetter.AddToCache(cacheCtx, resultCode, url); err != nil {
+				log.Printf("failed to cache shortened URL: %v", err)
+			}
+			cancel()
 			metrics.URLsShortenedTotal.Inc()
 			return resultCode, nil
 		}
