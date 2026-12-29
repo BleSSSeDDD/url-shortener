@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/BleSSSeDDD/url-shortener/internal/analytics"
 	"github.com/BleSSSeDDD/url-shortener/internal/config"
 	"github.com/BleSSSeDDD/url-shortener/internal/database"
 	"github.com/BleSSSeDDD/url-shortener/internal/handlers"
 	"github.com/BleSSSeDDD/url-shortener/internal/service"
 	"github.com/BleSSSeDDD/url-shortener/internal/storage"
+	"github.com/BleSSSeDDD/url-shortener/migrations"
 )
 
 func main() {
@@ -31,6 +34,11 @@ func run() error {
 
 	serverError := make(chan error, 1) // carries errors raised by the HTTP server
 
+	limit, err := config.RateLimit()
+	if err != nil {
+		return err
+	}
+
 	postgresString := config.GetConnectionStringPostgres()
 	redisString := config.GetConnectionStringRedis()
 
@@ -44,6 +52,10 @@ func run() error {
 			log.Printf("failed to close postgres: %v", closeErr)
 		}
 	}()
+
+	if err := migrations.Apply(gracefulCtx, sqldb); err != nil {
+		return fmt.Errorf("migrate postgres: %w", err)
+	}
 
 	redisdb, err := database.CacheInit(redisString)
 	if err != nil {
@@ -59,8 +71,10 @@ func run() error {
 	cacheGetter, cacheSetter := storage.NewCache(redisdb)
 	storageGetter, storageSetter := storage.NewStorage(sqldb)
 
-	shortenerGetter, shortenerSetter := service.NewURLShortener(cacheGetter, cacheSetter, storageGetter, storageSetter)
-	shortenerServer := handlers.NewShortenerServer(shortenerGetter, shortenerSetter)
+	tracker := analytics.Start(sqldb, os.Getenv("KAFKA_BROKER"))
+	defer tracker.Close()
+	shortener := service.NewURLShortener(cacheGetter, cacheSetter, storageGetter, storageSetter)
+	shortenerServer := handlers.NewShortenerServer(shortener, shortener, tracker, limit, os.Getenv("TRUST_PROXY") == "true")
 
 	go func() {
 		if err := shortenerServer.Start(); err != nil &&

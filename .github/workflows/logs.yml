@@ -1,0 +1,22 @@
+name: Check logging
+on:
+  pull_request:
+  push:
+    branches: [main, tests]
+permissions:
+  contents: read
+
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: '**/go.sum'
+      - uses: BleSSSeDDD/log-linter@74e65fa439430820cfa34ac0cf919f765a704be4
+        with:
+          directory: '.'
+          fail-on-issues: 'false'

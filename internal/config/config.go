@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 )
 
 func getEnv(key string, defaultValue string) string {
@@ -41,4 +42,12 @@ func GetConnectionStringRedis() string {
 	addr := fmt.Sprintf("%s:%s", redisHost, redisPort)
 
 	return addr
+}
+
+func RateLimit() (int, error) {
+	limit, err := strconv.Atoi(getEnv("RATE_LIMIT_PER_MINUTE", "60"))
+	if err != nil || limit < 0 {
+		return 0, fmt.Errorf("RATE_LIMIT_PER_MINUTE must be a non-negative integer")
+	}
+	return limit, nil
 }

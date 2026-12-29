@@ -1,0 +1,28 @@
+name: PR reviewers
+
+on:
+  pull_request_target:
+    types: [opened, ready_for_review, reopened, closed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: reviewers-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  reviewers:
+    if: >-
+      github.event.pull_request.user.type == 'User' &&
+      !github.event.pull_request.draft &&
+      (github.event.action != 'closed' || github.event.pull_request.merged)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: BleSSSeDDD/reviewer-assignment@e02812eee5dbcaafa3506fb4db646eb9e8d4e55e
+        with:
+          token: ${{ github.token }}
+          reviewers: ${{ vars.REVIEWERS_JSON }}
+          dry-run: 'true'

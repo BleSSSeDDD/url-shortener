@@ -11,18 +11,26 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BleSSSeDDD/url-shortener/internal/analytics"
+	"github.com/BleSSSeDDD/url-shortener/internal/service"
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // maxURLLength matches VARCHAR(500) in the database schema.
 const maxURLLength = 500
+const maxTTL = 365 * 24 * 60 * 60
+
+var validCode = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
 
 // validateURL reports whether s is a well-formed http(s) URL of acceptable length.
 func validateURL(raw string) error {
@@ -55,14 +63,22 @@ type URLShortenerGetter interface {
 	Get(ctx context.Context, shortCode string) (originalURL string, err error)
 }
 
-// URLShortener is the read and write side of the shortening business logic.
+// URLShortenerSetter creates a link with an optional custom code and deadline.
 type URLShortenerSetter interface {
-	Set(ctx context.Context, url string) (shortenedURL string, err error)
+	Set(ctx context.Context, url string, opts service.Options) (string, error)
+}
+
+type Analytics interface {
+	Record(code string)
+	Stats(ctx context.Context, code string) (analytics.Stats, error)
 }
 
 // NewShortenerServer wires the business logic into the HTTP layer.
-func NewShortenerServer(shortenerGetter URLShortenerGetter, shortenerSetter URLShortenerSetter) ShortenerServer {
-	return &shortenerServer{shortenerGetter: shortenerGetter, shortenerSetter: shortenerSetter}
+func NewShortenerServer(getter URLShortenerGetter, setter URLShortenerSetter, tracker Analytics, limit int, trustProxy bool) ShortenerServer {
+	return &shortenerServer{
+		shortenerGetter: getter, shortenerSetter: setter, tracker: tracker,
+		limiter: limiter{clients: make(map[netip.Addr]window), limit: limit, trustProxy: trustProxy},
+	}
 }
 
 // ShortenerServer is kept as an interface so the server can be mocked in tests.
@@ -79,6 +95,8 @@ type shortenerServer struct {
 	server          *http.Server
 	metricsServer   *http.Server
 	templates       *template.Template
+	tracker         Analytics
+	limiter         limiter
 }
 
 func (s *shortenerServer) shortenHandler(w http.ResponseWriter, r *http.Request) {
@@ -87,34 +105,20 @@ func (s *shortenerServer) shortenHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	rawURL := r.FormValue("url")
-	if rawURL == "" {
-		http.Error(w, "URL is required", http.StatusBadRequest)
+	req := ShortenRequest{URL: r.FormValue("url"), CustomCode: r.FormValue("custom_code")}
+	if raw := r.FormValue("ttl_seconds"); raw != "" {
+		ttl, err := strconv.Atoi(raw)
+		if err != nil {
+			http.Error(w, "invalid ttl_seconds", http.StatusBadRequest)
+			return
+		}
+		req.TTLSeconds = &ttl
+	}
+	data, status, message := s.create(r, req)
+	if status != http.StatusCreated {
+		http.Error(w, message, status)
 		return
 	}
-
-	if err := validateURL(rawURL); err != nil {
-		http.Error(w, "Malformed URL", http.StatusBadRequest)
-		return
-	}
-
-	code, err := s.shortenerSetter.Set(r.Context(), rawURL)
-	if err != nil {
-		log.Printf("Error: %v", err)
-		http.Error(w, "Server error", http.StatusInternalServerError)
-		return
-	}
-
-	host := r.Host
-	if host == "" {
-		host = "localhost:8080"
-	}
-	shortURL := fmt.Sprintf("http://%s/r/%s", host, code)
-
-	data := struct {
-		OriginalURL string
-		ShortURL    string
-	}{rawURL, shortURL}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.templates.ExecuteTemplate(w, "shorten.html", data); err != nil {
@@ -140,7 +144,7 @@ func (s *shortenerServer) healthHandler(w http.ResponseWriter, _ *http.Request) 
 
 func (s *shortenerServer) redirectHandler(w http.ResponseWriter, r *http.Request) {
 	shortCode := chi.URLParam(r, "code")
-	if shortCode == "" {
+	if !validCode.MatchString(shortCode) {
 		http.NotFound(w, r)
 		return
 	}
@@ -157,6 +161,9 @@ func (s *shortenerServer) redirectHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	http.Redirect(w, r, originalURL, http.StatusFound)
+	if r.Method == http.MethodGet {
+		s.tracker.Record(shortCode)
+	}
 }
 
 func (s *shortenerServer) apiRootHandler(w http.ResponseWriter, _ *http.Request) {
@@ -180,7 +187,8 @@ func (s *shortenerServer) apiV1RootHandler(w http.ResponseWriter, _ *http.Reques
 		Status:  "active",
 		Endpoints: []EndpointInfo{
 			{Path: "/health", Method: "GET", Description: "Health check"},
-			{Path: "/shorten", Method: "POST", Description: "Create short URL"},
+			{Path: "/shorten", Method: "POST", Description: "Create short URL with optional custom_code and ttl_seconds"},
+			{Path: "/stats/{code}", Method: "GET", Description: "Visit counts and expiry"},
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -225,27 +233,10 @@ func (s *shortenerServer) shortenAPIHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if req.URL == "" {
-		writeAPIError(w, http.StatusBadRequest, "url required")
+	response, status, message := s.create(r, req)
+	if status != http.StatusCreated {
+		writeAPIError(w, status, message)
 		return
-	}
-
-	if err := validateURL(req.URL); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid url")
-		return
-	}
-
-	code, err := s.shortenerSetter.Set(r.Context(), req.URL)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "server error")
-		return
-	}
-
-	shortURL := fmt.Sprintf("http://%s/r/%s", r.Host, code)
-
-	response := ShortenResponse{
-		ShortURL: shortURL,
-		Code:     code,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -256,9 +247,80 @@ func (s *shortenerServer) shortenAPIHandler(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+func (s *shortenerServer) create(r *http.Request, req ShortenRequest) (ShortenResponse, int, string) {
+	var result ShortenResponse
+	if err := validateURL(req.URL); err != nil {
+		return result, http.StatusBadRequest, "invalid url"
+	}
+	if req.CustomCode != "" && !validCode.MatchString(req.CustomCode) {
+		return result, http.StatusBadRequest, "custom_code must contain 1-32 letters, digits, hyphens or underscores"
+	}
+	opts := service.Options{CustomCode: req.CustomCode}
+	if req.TTLSeconds != nil {
+		if *req.TTLSeconds <= 0 || *req.TTLSeconds > maxTTL {
+			return result, http.StatusBadRequest, "ttl_seconds must be between 1 and 31536000"
+		}
+		deadline := time.Now().UTC().Add(time.Duration(*req.TTLSeconds) * time.Second)
+		opts.ExpiresAt = &deadline
+	}
+	code, err := s.shortenerSetter.Set(r.Context(), req.URL, opts)
+	if errors.Is(err, service.ErrCodeTaken) {
+		return result, http.StatusConflict, "code already taken"
+	}
+	if err != nil {
+		log.Printf("failed to create URL: %v", err)
+		return result, http.StatusInternalServerError, "server error"
+	}
+	scheme := "http"
+	if r.TLS != nil || (s.limiter.trustProxy && r.Header.Get("X-Forwarded-Proto") == "https") {
+		scheme = "https"
+	}
+	result = ShortenResponse{
+		ShortURL:  fmt.Sprintf("%s://%s/r/%s", scheme, r.Host, code),
+		Code:      code,
+		ExpiresAt: opts.ExpiresAt,
+	}
+	return result, http.StatusCreated, ""
+}
+
+func (s *shortenerServer) statsHandler(w http.ResponseWriter, r *http.Request) {
+	code := chi.URLParam(r, "code")
+	api := strings.HasPrefix(r.URL.Path, "/api/")
+	w.Header().Set("Cache-Control", "no-store")
+	var stats analytics.Stats
+	err := sql.ErrNoRows
+	if validCode.MatchString(code) {
+		stats, err = s.tracker.Stats(r.Context(), code)
+	}
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, sql.ErrNoRows) {
+			status = http.StatusNotFound
+		} else {
+			log.Printf("failed to load stats: %v", err)
+		}
+		if api {
+			writeAPIError(w, status, http.StatusText(status))
+		} else {
+			http.Error(w, http.StatusText(status), status)
+		}
+		return
+	}
+	if api {
+		w.Header().Set("Content-Type", "application/json")
+		err = json.NewEncoder(w).Encode(stats)
+	} else {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		err = s.templates.ExecuteTemplate(w, "stats.html", stats)
+	}
+	if err != nil {
+		log.Printf("failed to render stats: %v", err)
+	}
+}
+
 // Start runs the server on port 8080 and returns any error it fails with.
 func (s *shortenerServer) Start() error {
-	tmpl, err := template.ParseFiles("./templates/index.html", "./templates/shorten.html")
+	tmpl, err := template.ParseGlob("./templates/*.html")
 	if err != nil {
 		return fmt.Errorf("parse HTML templates: %w", err)
 	}
@@ -279,13 +341,16 @@ func (s *shortenerServer) Start() error {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/", s.apiV1RootHandler)
 		r.Get("/health", s.healthAPIHandler)
-		r.Post("/shorten", s.shortenAPIHandler)
+		r.With(s.limiter.wrap).Post("/shorten", s.shortenAPIHandler)
+		r.Get("/stats/{code}", s.statsHandler)
 	})
 
 	// html
 	r.HandleFunc("/", s.defaultHandler)
-	r.HandleFunc("/shorten", s.shortenHandler)
-	r.HandleFunc("/r/{code}", s.redirectHandler)
+	r.With(s.limiter.wrap).HandleFunc("/shorten", s.shortenHandler)
+	r.Get("/stats/{code}", s.statsHandler)
+	r.Get("/r/{code}", s.redirectHandler)
+	r.Head("/r/{code}", s.redirectHandler)
 	r.Get("/health", s.healthHandler)
 
 	s.server = &http.Server{

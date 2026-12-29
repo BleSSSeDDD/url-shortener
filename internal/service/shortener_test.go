@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/lib/pq"
@@ -70,8 +71,8 @@ type MockCacheSetter struct {
 	mock.Mock
 }
 
-func (m *MockCacheSetter) AddToCache(ctx context.Context, code string, url string) error {
-	args := m.Called(ctx, code, url)
+func (m *MockCacheSetter) AddToCache(ctx context.Context, code, url string, expiresAt *time.Time) error {
+	args := m.Called(ctx, code, url, expiresAt)
 	return args.Error(0)
 }
 
@@ -79,9 +80,10 @@ type MockStorageGetter struct {
 	mock.Mock
 }
 
-func (m *MockStorageGetter) GetURLFromCode(ctx context.Context, code string) (string, error) {
+func (m *MockStorageGetter) GetURLFromCode(ctx context.Context, code string) (string, *time.Time, error) {
 	args := m.Called(ctx, code)
-	return args.String(0), args.Error(1)
+	expiresAt, _ := args.Get(1).(*time.Time)
+	return args.String(0), expiresAt, args.Error(2)
 }
 
 func TestCancelOneRedirectKeepsSharedLookup(t *testing.T) {
@@ -90,14 +92,14 @@ func TestCancelOneRedirectKeepsSharedLookup(t *testing.T) {
 		cache := new(MockCacheGetter)
 		cache.On("GetFromCache", mock.Anything, "abc").Return("", ErrCacheMiss)
 		refill := new(MockCacheSetter)
-		refill.On("AddToCache", mock.Anything, "abc", target).Return(nil).Once()
+		refill.On("AddToCache", mock.Anything, "abc", target, (*time.Time)(nil)).Return(nil).Once()
 		release := make(chan struct{})
 		store := new(MockStorageGetter)
 		store.On("GetURLFromCode", mock.Anything, "abc").Run(func(args mock.Arguments) {
 			<-release
 			assert.NoError(t, args.Get(0).(context.Context).Err())
-		}).Return(target, nil).Once()
-		getter, _ := NewURLShortener(cache, refill, store, nil)
+		}).Return(target, nil, nil).Once()
+		getter := NewURLShortener(cache, refill, store, nil)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() {
@@ -123,8 +125,8 @@ type MockStorageSetter struct {
 	mock.Mock
 }
 
-func (m *MockStorageSetter) SetNewPair(ctx context.Context, url string, code string) (string, error) {
-	args := m.Called(ctx, url, code)
+func (m *MockStorageSetter) SetNewPair(ctx context.Context, url, code string, opts Options) (string, error) {
+	args := m.Called(ctx, url, code, opts)
 	return args.String(0), args.Error(1)
 }
 
@@ -167,25 +169,25 @@ func TestSetNewURL(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mockStorageSetter := new(MockStorageSetter)
 
-			mockStorageSetter.On("SetNewPair", mock.Anything, tt.url, mock.AnythingOfType("string")).
+			mockStorageSetter.On("SetNewPair", mock.Anything, tt.url, mock.AnythingOfType("string"), Options{}).
 				Return(tt.mockCode, tt.mockError)
 
 			// Stub out the remaining dependencies
 			mockGetter := new(MockCacheGetter)
 			mockSetter := new(MockCacheSetter)
 			if !tt.wantError {
-				mockSetter.On("AddToCache", mock.Anything, tt.mockCode, tt.url).Return(tt.cacheError).Once()
+				mockSetter.On("AddToCache", mock.Anything, tt.mockCode, tt.url, (*time.Time)(nil)).Return(tt.cacheError).Once()
 			}
 			mockStorageGetter := new(MockStorageGetter)
 
-			_, setter := NewURLShortener(
+			setter := NewURLShortener(
 				mockGetter,
 				mockSetter,
 				mockStorageGetter,
 				mockStorageSetter,
 			)
 
-			code, err := setter.Set(context.Background(), tt.url)
+			code, err := setter.Set(context.Background(), tt.url, Options{})
 
 			if tt.wantError {
 				assert.Error(t, err)
@@ -207,16 +209,16 @@ func TestSetCodeCollisionRetries(t *testing.T) {
 	pgErr := &pq.Error{Code: pgerrcode.UniqueViolation}
 
 	// The first attempt collides on the code primary key, the second succeeds.
-	mockStorageSetter.On("SetNewPair", mock.Anything, "https://example.com", mock.AnythingOfType("string")).
+	mockStorageSetter.On("SetNewPair", mock.Anything, "https://example.com", mock.AnythingOfType("string"), Options{}).
 		Return("", pgErr).Once()
-	mockStorageSetter.On("SetNewPair", mock.Anything, "https://example.com", mock.AnythingOfType("string")).
+	mockStorageSetter.On("SetNewPair", mock.Anything, "https://example.com", mock.AnythingOfType("string"), Options{}).
 		Return("abc123", nil).Once()
 
 	cache := new(MockCacheSetter)
-	cache.On("AddToCache", mock.Anything, "abc123", "https://example.com").Return(nil).Once()
-	_, setter := NewURLShortener(new(MockCacheGetter), cache, new(MockStorageGetter), mockStorageSetter)
+	cache.On("AddToCache", mock.Anything, "abc123", "https://example.com", (*time.Time)(nil)).Return(nil).Once()
+	setter := NewURLShortener(new(MockCacheGetter), cache, new(MockStorageGetter), mockStorageSetter)
 
-	code, err := setter.Set(context.Background(), "https://example.com")
+	code, err := setter.Set(context.Background(), "https://example.com", Options{})
 
 	cache.AssertExpectations(t)
 	assert.NoError(t, err)
@@ -231,17 +233,17 @@ func TestSetCodeCollisionExhausted(t *testing.T) {
 	mockStorageSetter := new(MockStorageSetter)
 	pgErr := &pq.Error{Code: pgerrcode.UniqueViolation}
 
-	mockStorageSetter.On("SetNewPair", mock.Anything, "https://example.com", mock.AnythingOfType("string")).
+	mockStorageSetter.On("SetNewPair", mock.Anything, "https://example.com", mock.AnythingOfType("string"), Options{}).
 		Return("", pgErr)
 
-	_, setter := NewURLShortener(
+	setter := NewURLShortener(
 		new(MockCacheGetter),
 		new(MockCacheSetter),
 		new(MockStorageGetter),
 		mockStorageSetter,
 	)
 
-	code, err := setter.Set(context.Background(), "https://example.com")
+	code, err := setter.Set(context.Background(), "https://example.com", Options{})
 
 	assert.Error(t, err)
 	assert.Empty(t, code)
@@ -316,15 +318,15 @@ func TestGetURL(t *testing.T) {
 
 			if tt.storageResult != "" || tt.storageError != nil {
 				mockStorageGetter.On("GetURLFromCode", mock.Anything, tt.code).
-					Return(tt.storageResult, tt.storageError)
+					Return(tt.storageResult, nil, tt.storageError)
 			}
 
 			if tt.expectCacheAdd {
-				mockSetter.On("AddToCache", mock.Anything, tt.code, tt.storageResult).
+				mockSetter.On("AddToCache", mock.Anything, tt.code, tt.storageResult, (*time.Time)(nil)).
 					Return(nil)
 			}
 
-			getter, _ := NewURLShortener(
+			getter := NewURLShortener(
 				mockGetter,
 				mockSetter,
 				mockStorageGetter,
@@ -348,4 +350,31 @@ func TestGetURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCustomCodeConflictIsNotRetried(t *testing.T) {
+	opts := Options{CustomCode: "my-code"}
+	db := new(MockStorageSetter)
+	db.On("SetNewPair", mock.Anything, "https://example.com", "my-code", opts).Return("", &pq.Error{Code: pgerrcode.UniqueViolation}).Once()
+	short := NewURLShortener(nil, nil, nil, db)
+	code, err := short.Set(t.Context(), "https://example.com", opts)
+	assert.ErrorIs(t, err, ErrCodeTaken)
+	assert.Empty(t, code)
+	db.AssertExpectations(t)
+}
+
+func TestRefillPreservesExpiry(t *testing.T) {
+	const url = "https://example.com"
+	expiresAt := time.Now().Add(5 * time.Second)
+	get := new(MockCacheGetter)
+	get.On("GetFromCache", mock.Anything, "short").Return("", ErrCacheMiss)
+	store := new(MockStorageGetter)
+	store.On("GetURLFromCode", mock.Anything, "short").Return(url, &expiresAt, nil)
+	write := new(MockCacheSetter)
+	write.On("AddToCache", mock.Anything, "short", url, &expiresAt).Return(nil).Once()
+	short := NewURLShortener(get, write, store, nil)
+	got, err := short.Get(t.Context(), "short")
+	assert.NoError(t, err)
+	assert.Equal(t, url, got)
+	write.AssertExpectations(t)
 }

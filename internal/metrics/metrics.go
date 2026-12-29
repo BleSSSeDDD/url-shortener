@@ -47,3 +47,9 @@ var CacheRequests = promauto.NewCounterVec(
 	},
 	[]string{"result"},
 )
+
+var VisitsDropped = promauto.NewCounter(prometheus.CounterOpts{
+	Namespace: namespace,
+	Name:      "visits_dropped_total",
+	Help:      "Visits dropped because the queue was full or PostgreSQL was unavailable.",
+})

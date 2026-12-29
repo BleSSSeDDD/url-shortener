@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -167,6 +168,11 @@ func TestShortenRejectsBadInput(t *testing.T) {
 		body string
 	}{
 		{"empty url", `{"url":""}`},
+		{"unsafe code", `{"url":"https://example.com","custom_code":"bad/code"}`},
+		{"code too long", `{"url":"https://example.com","custom_code":"abcdefghijklmnopqrstuvwxyz1234567"}`},
+		{"negative ttl", `{"url":"https://example.com","ttl_seconds":-1}`},
+		{"zero ttl", `{"url":"https://example.com","ttl_seconds":0}`},
+		{"ttl too long", `{"url":"https://example.com","ttl_seconds":31536001}`},
 		{"broken json", `{"url":`},
 		{"trailing data", `{"url":"https://example.com"} {}`},
 		{"port without host", `{"url":"http://:8080/path"}`},
@@ -202,5 +208,97 @@ func TestRedirectUnknownCodeReturns404(t *testing.T) {
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", resp.StatusCode)
+	}
+}
+
+func TestCustomLink(t *testing.T) {
+	code := fmt.Sprintf("e2e_%d", time.Now().UnixNano())
+	target := "https://example.com/" + code
+	form := url.Values{"url": {target}, "custom_code": {code}, "ttl_seconds": {"1"}}
+	resp, err := http.PostForm(baseURL()+"/shorten", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	html, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(html), "/stats/"+code) {
+		t.Fatalf("shorten returned %d %s", resp.StatusCode, html)
+	}
+
+	client := noRedirectClient()
+	checkRedirect := func(want int) {
+		t.Helper()
+		resp, err := client.Get(baseURL() + "/r/" + code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want || (want == http.StatusFound && resp.Header.Get("Location") != target) {
+			t.Fatalf("redirect: got %d %s, expected %d", resp.StatusCode, resp.Header.Get("Location"), want)
+		}
+	}
+	for method, want := range map[string]int{http.MethodHead: http.StatusFound, http.MethodPost: http.StatusMethodNotAllowed} {
+		req, err := http.NewRequest(method, baseURL()+"/r/"+code, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s redirect: got %d, want %d", method, resp.StatusCode, want)
+		}
+	}
+	checkRedirect(http.StatusFound)
+	checkRedirect(http.StatusFound)
+
+	conflict, err := http.Post(baseURL()+"/api/v1/shorten", "application/json", strings.NewReader(fmt.Sprintf(`{"url":"https://other.example.com","custom_code":%q}`, code)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conflict.Body.Close()
+	if conflict.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate code: got %d", conflict.StatusCode)
+	}
+	plain := shortenJSON(t, target)
+	if plain.Code == code || plain.Code != shortenJSON(t, target).Code {
+		t.Fatal("custom code affected the permanent link")
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		stats, err := client.Get(baseURL() + "/api/v1/stats/" + code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Visits    int        `json:"visits"`
+			Expired   bool       `json:"expired"`
+			ExpiresAt *time.Time `json:"expires_at"`
+		}
+		err = json.NewDecoder(stats.Body).Decode(&result)
+		stats.Body.Close()
+		if err != nil || stats.StatusCode != http.StatusOK || result.ExpiresAt == nil {
+			t.Fatalf("stats %d: %+v %v", stats.StatusCode, result, err)
+		}
+		if result.Expired && result.Visits == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected expired link and two visits, got %+v", result)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	checkRedirect(http.StatusNotFound)
+	stats, err := client.Get(baseURL() + "/stats/" + code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stats.Body.Close()
+	html, _ = io.ReadAll(stats.Body)
+	if stats.StatusCode != http.StatusOK || !strings.Contains(string(html), "<dd>2</dd>") {
+		t.Fatalf("statistics page returned %d %s", stats.StatusCode, html)
 	}
 }

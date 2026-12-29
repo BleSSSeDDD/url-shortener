@@ -43,7 +43,15 @@ p {
     margin-bottom: 20px;
 }
 
-input[type="url"] {
+label {
+    display: block;
+    margin-bottom: 6px;
+    text-align: left;
+    font-weight: 600;
+    color: #555;
+}
+
+input, select {
     width: 100%;
     padding: 12px 18px; 
     border: 2px solid #e1e5e9;
@@ -53,7 +61,7 @@ input[type="url"] {
     background: #f8f9fa;
 }
 
-input[type="url"]:focus {
+input:focus, select:focus {
     outline: none;
     border-color: #667eea;
     background: white;
@@ -114,25 +122,35 @@ input[type="url"]:focus {
     justify-content: center;
 }
 
-.features {
-    display: flex;
-    justify-content: space-around;
-    margin-top: 30px;
-    padding-top: 30px;
-    border-top: 1px solid #e1e5e9;
+.code {
+    color: #764ba2;
+    overflow-wrap: anywhere;
 }
 
-.feature-icon {
-    font-size: 2em; 
-    margin-bottom: 5px;
+.stats {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 16px;
+    text-align: left;
+    margin-bottom: 24px;
+    color: #555;
 }
 
-.feature div {
-    color: #666;
-    font-size: 0.95em;
+.stats dd {
+    font-weight: 600;
+    text-align: right;
 }
 
 @media (max-width: 500px) {
+    .container {
+        padding: 24px;
+    }
+    h1 {
+        font-size: 2em;
+    }
+    input, select {
+        font-size: 16px;
+    }
     .actions {
         flex-direction: column;
     }
