@@ -27,7 +27,7 @@
 | `http_request_duration_seconds{method,route}` | Histogram | длительность запросов (Duration из RED)    |
 | `http_requests_in_flight`                     | Gauge     | запросов «в полёте» прямо сейчас           |
 | `urlshortener_urls_shortened_total`           | Counter   | число операций сокращения                  |
-| `urlshortener_cache_requests_total{result}`   | Counter   | обращения к кэшу (hit/miss)                |
+| `urlshortener_cache_requests_total{result}`   | Counter   | чтение из кэша (hit/miss/error/bypass)     |
 
 **Четыре типа метрик:**
 - **Counter** — только растёт (сбрасывается на рестарте). По нему смотрят `rate()`.
@@ -54,8 +54,8 @@ Middleware `Metrics` оборачивает весь роутер (`r.Use(Metric
 - **In-flight** крутится через `Inc()` / `defer Dec()` — defer гарантирует `-1`
   даже при панике.
 
-Бизнес-метрики (`internal/service/shortener.go`): в `Get` считаем `hit`/`miss`,
-в `Set` — `urls_shortened_total`.
+`miss` означает отсутствие ключа, `error` — ошибку Redis, `bypass` — переход сразу к PostgreSQL.
+После трёх ошибок подряд сервис пропускает Redis на секунду, затем один запрос проверяет восстановление.
 
 ## 3. `/metrics` на отдельном порту 9100
 
@@ -127,7 +127,7 @@ docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build
 
 - `internal/handlers/metrics_middleware_test.go` — middleware считает по шаблону
   маршрута; `/metrics` отдаёт метрики.
-- `internal/service/metrics_test.go` — `Get` инкрементит `hit`/`miss`.
+- `internal/service/metrics_test.go` — результаты чтения из кэша.
 
 Оба используют `prometheus/client_golang/prometheus/testutil`.
 
