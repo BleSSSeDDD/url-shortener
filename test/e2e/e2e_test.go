@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -110,7 +111,7 @@ func TestHealthEndpoints(t *testing.T) {
 // TestShortenAndRedirect is the main scenario: shorten a link and verify that
 // /r/{code} returns a 302 to the original url.
 func TestShortenAndRedirect(t *testing.T) {
-	const target = "https://example.com/e2e/redirect-check"
+	const target = "https://example.com#redirect-check"
 
 	res := shortenJSON(t, target)
 
@@ -138,6 +139,24 @@ func TestShortenIsIdempotent(t *testing.T) {
 
 	if first.Code != second.Code {
 		t.Errorf("the same url produced different codes: %q and %q", first.Code, second.Code)
+	}
+}
+
+func TestConcurrentShorten(t *testing.T) {
+	target := fmt.Sprintf("https://example.com/e2e/concurrent/%d", time.Now().UnixNano())
+	var codes [24]string
+	t.Run("requests", func(t *testing.T) {
+		for i := range codes {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				codes[i] = shortenJSON(t, target).Code
+			})
+		}
+	})
+	for _, code := range codes {
+		if code != codes[0] {
+			t.Fatalf("concurrent requests returned different codes: %v", codes)
+		}
 	}
 }
 
