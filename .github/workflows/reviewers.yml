@@ -1,8 +1,8 @@
 name: PR reviewers
 
 on:
-  pull_request_target:
-    types: [opened, ready_for_review, reopened, closed]
+  pull_request:
+    types: [opened, ready_for_review, reopened, synchronize, closed]
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: BleSSSeDDD/reviewer-assignment@e02812eee5dbcaafa3506fb4db646eb9e8d4e55e
+      - uses: BleSSSeDDD/reviewer-assignment@31e0e5877cd4eb61c49a3858eb555995166c548e
         with:
           token: ${{ github.token }}
           reviewers: ${{ vars.REVIEWERS_JSON }}
