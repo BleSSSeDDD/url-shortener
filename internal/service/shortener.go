@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"time"
 
 	"github.com/BleSSSeDDD/url-shortener/internal/handlers"
 	"github.com/BleSSSeDDD/url-shortener/internal/metrics"
@@ -112,36 +113,46 @@ func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string
 }
 
 // Returns the stored URL, or an empty string and an error when it is absent.
-func (u *urlShortener) Get(ctx context.Context, shortCode string) (originalURL string, err error) {
-	originalURL, err = u.cacheGetter.GetFromCache(ctx, shortCode)
+func (u *urlShortener) Get(ctx context.Context, shortCode string) (string, error) {
+	originalURL, err := u.cacheGetter.GetFromCache(ctx, shortCode)
 	if err == nil {
 		metrics.CacheRequests.WithLabelValues("hit").Inc()
 		return originalURL, nil
 	}
 	metrics.CacheRequests.WithLabelValues("miss").Inc()
 
-	code, singleflightError, _ := u.group.Do(shortCode, func() (any, error) {
-		url, dbErr := u.storageGetter.GetURLFromCode(ctx, shortCode)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
+	result := u.group.DoChan(shortCode, func() (any, error) {
+		// A disconnected client must not cancel the lookup for other redirects.
+		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		url, dbErr := u.storageGetter.GetURLFromCode(lookup, shortCode)
 		if dbErr != nil {
 			return "", dbErr
 		}
 		// Only refill a healthy cache, once per group of concurrent requests.
 		if errors.Is(err, ErrCacheMiss) {
-			if cacheErr := u.cacheSetter.AddToCache(ctx, shortCode, url); cacheErr != nil {
+			if cacheErr := u.cacheSetter.AddToCache(lookup, shortCode, url); cacheErr != nil {
 				log.Printf("failed to store the value in cache: %v", cacheErr)
 			}
 		}
 		return url, nil
 	})
 
-	if singleflightError != nil {
-		return "", singleflightError
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-result:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		url, ok := res.Val.(string)
+		if !ok {
+			return "", errors.New("invalid URL lookup result")
+		}
+		return url, nil
 	}
-
-	originalURL, ok := code.(string)
-	if !ok {
-		return "", fmt.Errorf("could not assert the singleflight result to a string")
-	}
-
-	return originalURL, nil
 }
