@@ -1,26 +1,31 @@
 # URL Shortener
 
-Go service with a web form and a JSON API. Links live in PostgreSQL, Redis caches redirects.
+Go URL shortener with a [web form](http://localhost) and a JSON API. PostgreSQL stores links and visits. Redis caches redirects.
 
 ```sh
 cp .env.example .env
-docker compose up -d
-curl -H 'Content-Type: application/json' -d '{"url":"https://example.com"}' http://localhost/api/v1/shorten
+docker compose up --wait
+curl -H 'Content-Type: application/json' -d '{"url":"https://example.com","custom_code":"demo","ttl_seconds":86400}' http://localhost/api/v1/shorten
 ```
 
-Open [localhost](http://localhost) or follow `/r/{code}` from the response.
-Check readiness at [`/health`](http://localhost/health).
+[Open the link](http://localhost/r/demo) · [Visit stats](http://localhost/stats/demo) · [Stats JSON](http://localhost/api/v1/stats/demo) · [Health](http://localhost/health)
 
-Compose pulls a prebuilt server. To build the local checkout and run the tests with Go 1.25.3+:
+Omit `custom_code` and `ttl_seconds` to reuse the permanent code for a URL. Custom codes stay reserved after expiry (`409` on conflict).
+
+Visits are recorded asynchronously. To route them through local Kafka, run `KAFKA_BROKER=kafka:9092 docker compose --profile kafka up -d`.
+
+### Local build and tests
+
+The default stack pulls a prebuilt server. For k6, set `RATE_LIMIT_PER_MINUTE=0` in `.env` before startup (default 60 creations per IP).
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.ci.yml up --wait --build
 go test ./...
 BASE_URL=http://localhost go test -tags=e2e ./test/e2e
 ```
 
-`k6 run test/load.js` · Local first redirect p95 · **1.62 ms** (10 VUs, 30 s) · **56 ms** with Redis paused (5 VUs, 15 links).
+[Local k6 test](test/redis-fallback.js) · 9,500 redirects at 100 req/s, including a 28 s Redis pause. p95 **1.62 ms**, no failed redirects.
 
 [Grafana](http://localhost:3000) · [Prometheus](http://localhost:9090) · [Metrics](docs/monitoring.md) · [Ansible deployment](ansible/README.md)
 
-![URL Shortener interface](https://github.com/user-attachments/assets/4f109b36-a331-40de-bbf8-f9e7c299933a)
+![Redis cache hits, PostgreSQL fallback and recovery during the redirect test](docs/redis-fallback.png)

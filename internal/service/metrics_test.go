@@ -23,7 +23,7 @@ func TestGetRecordsCacheHitMiss(t *testing.T) {
 	// --- cache hit: cacheGetter returned a value with no error ---
 	mg := new(MockCacheGetter)
 	mg.On("GetFromCache", mock.Anything, "abc").Return("https://example.com", nil)
-	getter, _ := NewURLShortener(mg, new(MockCacheSetter), new(MockStorageGetter), new(MockStorageSetter))
+	getter := NewURLShortener(mg, new(MockCacheSetter), new(MockStorageGetter), new(MockStorageSetter))
 	if _, err := getter.Get(context.Background(), "abc"); err != nil {
 		t.Fatalf("hit: unexpected error %v", err)
 	}
@@ -35,10 +35,10 @@ func TestGetRecordsCacheHitMiss(t *testing.T) {
 	mg2 := new(MockCacheGetter)
 	mg2.On("GetFromCache", mock.Anything, "xyz").Return("", ErrCacheMiss)
 	ms2 := new(MockCacheSetter)
-	ms2.On("AddToCache", mock.Anything, "xyz", "https://go.dev").Return(nil)
+	ms2.On("AddToCache", mock.Anything, "xyz", "https://go.dev", (*time.Time)(nil)).Return(nil)
 	sg2 := new(MockStorageGetter)
-	sg2.On("GetURLFromCode", mock.Anything, "xyz").Return("https://go.dev", nil)
-	getter2, _ := NewURLShortener(mg2, ms2, sg2, new(MockStorageSetter))
+	sg2.On("GetURLFromCode", mock.Anything, "xyz").Return("https://go.dev", nil, nil)
+	getter2 := NewURLShortener(mg2, ms2, sg2, new(MockStorageSetter))
 	if _, err := getter2.Get(context.Background(), "xyz"); err != nil {
 		t.Fatalf("miss: unexpected error %v", err)
 	}
@@ -54,8 +54,8 @@ func TestCacheTimeoutAndBypassMetrics(t *testing.T) {
 		cache.On("GetFromCache", mock.Anything, "abc").Return("", context.DeadlineExceeded).Times(3)
 		cache.On("GetFromCache", mock.Anything, "abc").Return(target, nil).Once()
 		store := new(MockStorageGetter)
-		store.On("GetURLFromCode", mock.Anything, "abc").Return(target, nil).Times(4)
-		getter, _ := NewURLShortener(cache, new(MockCacheSetter), store, nil)
+		store.On("GetURLFromCode", mock.Anything, "abc").Return(target, nil, nil).Times(4)
+		getter := NewURLShortener(cache, new(MockCacheSetter), store, nil)
 
 		count := func(result string) float64 {
 			return testutil.ToFloat64(metrics.CacheRequests.WithLabelValues(result))

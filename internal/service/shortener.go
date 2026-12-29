@@ -10,7 +10,6 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/BleSSSeDDD/url-shortener/internal/handlers"
 	"github.com/BleSSSeDDD/url-shortener/internal/metrics"
 	"github.com/jackc/pgerrcode"
 	"github.com/lib/pq"
@@ -19,21 +18,27 @@ import (
 
 // ErrCacheMiss means the cache responded but has no entry for the code.
 var ErrCacheMiss = errors.New("cache miss")
+var ErrCodeTaken = errors.New("code already taken")
+
+type Options struct {
+	CustomCode string
+	ExpiresAt  *time.Time
+}
 
 type CacheGetter interface {
 	GetFromCache(ctx context.Context, code string) (string, error)
 }
 
 type CacheSetter interface {
-	AddToCache(ctx context.Context, code string, url string) error
+	AddToCache(ctx context.Context, code, url string, expiresAt *time.Time) error
 }
 
 type StorageGetter interface {
-	GetURLFromCode(ctx context.Context, code string) (originalURL string, err error)
+	GetURLFromCode(ctx context.Context, code string) (originalURL string, expiresAt *time.Time, err error)
 }
 
 type StorageSetter interface {
-	SetNewPair(ctx context.Context, url string, code string) (string, error)
+	SetNewPair(ctx context.Context, url, code string, opts Options) (string, error)
 }
 
 // Parameters used to build unique short codes.
@@ -43,7 +48,7 @@ const (
 	URLCharset  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 )
 
-type urlShortener struct {
+type URLShortener struct {
 	cacheGetter   CacheGetter
 	cacheSetter   CacheSetter
 	storageGetter StorageGetter
@@ -53,9 +58,8 @@ type urlShortener struct {
 }
 
 // NewURLShortener builds a URLShortener and returns a pointer to it.
-func NewURLShortener(cacheGetter CacheGetter, cacheSetter CacheSetter, storageGetter StorageGetter, storageSetter StorageSetter) (handlers.URLShortenerGetter, handlers.URLShortenerSetter) {
-	short := &urlShortener{cacheGetter: cacheGetter, cacheSetter: cacheSetter, storageGetter: storageGetter, storageSetter: storageSetter}
-	return short, short
+func NewURLShortener(cacheGetter CacheGetter, cacheSetter CacheSetter, storageGetter StorageGetter, storageSetter StorageSetter) *URLShortener {
+	return &URLShortener{cacheGetter: cacheGetter, cacheSetter: cacheSetter, storageGetter: storageGetter, storageSetter: storageSetter}
 }
 
 // Generates a random six-character string.
@@ -75,30 +79,26 @@ func generateShortenedURL() string {
 	return string(res)
 }
 
-// Takes: the original URL.
-//
-// Returns: the short code and an error.
-//
-// Generates codes until one is unique, stores the pair and returns the code.
-//
-// If the URL is already stored, the existing code is returned instead.
-func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string, err error) {
-	// Generate a code and try to store the pair. On a primary key collision
-	// on code, generate another one until the attempts are exhausted.
-	for i := 0; i < MaxAttempts; i++ {
-		code := generateShortenedURL()
-
-		resultCode, seterr := u.storageSetter.SetNewPair(ctx, url, code)
+// Set reuses the permanent short code only for links without options.
+func (u *URLShortener) Set(ctx context.Context, url string, opts Options) (string, error) {
+	for range MaxAttempts {
+		code := opts.CustomCode
+		if code == "" {
+			code = generateShortenedURL()
+		}
+		resultCode, seterr := u.storageSetter.SetNewPair(ctx, url, code, opts)
 		if seterr == nil {
 			// Best effort only: the link is already durable in PostgreSQL.
-			u.cacheURL(ctx, resultCode, url)
+			u.cacheURL(ctx, resultCode, url, opts.ExpiresAt)
 			metrics.URLsShortenedTotal.Inc()
 			return resultCode, nil
 		}
 
 		var pgErr *pq.Error
 		if errors.As(seterr, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation {
-			// The generated code collided with an existing one, so try again.
+			if opts.CustomCode != "" {
+				return "", ErrCodeTaken
+			}
 			continue
 		}
 
@@ -109,7 +109,7 @@ func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string
 	return "", fmt.Errorf("failed to generate a unique code in %d attempts", MaxAttempts)
 }
 
-func (u *urlShortener) cacheURL(ctx context.Context, code, url string) {
+func (u *URLShortener) cacheURL(ctx context.Context, code, url string, expiresAt *time.Time) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -117,7 +117,7 @@ func (u *urlShortener) cacheURL(ctx context.Context, code, url string) {
 	if !ok {
 		return
 	}
-	err := u.cacheSetter.AddToCache(ctx, code, url)
+	err := u.cacheSetter.AddToCache(ctx, code, url, expiresAt)
 	u.breaker.record(ctx, generation, err)
 	if err != nil {
 		log.Printf("failed to cache shortened URL: %v", err)
@@ -125,7 +125,7 @@ func (u *urlShortener) cacheURL(ctx context.Context, code, url string) {
 }
 
 // Returns the stored URL, or an empty string and an error when it is absent.
-func (u *urlShortener) Get(ctx context.Context, shortCode string) (string, error) {
+func (u *URLShortener) Get(ctx context.Context, shortCode string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -154,13 +154,13 @@ func (u *urlShortener) Get(ctx context.Context, shortCode string) (string, error
 		// A disconnected client must not cancel the lookup for other redirects.
 		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		url, dbErr := u.storageGetter.GetURLFromCode(lookup, shortCode)
+		url, expiresAt, dbErr := u.storageGetter.GetURLFromCode(lookup, shortCode)
 		if dbErr != nil {
 			return "", dbErr
 		}
 		// Only refill a healthy cache, once per group of concurrent requests.
 		if refill {
-			u.cacheURL(lookup, shortCode, url)
+			u.cacheURL(lookup, shortCode, url, expiresAt)
 		}
 		return url, nil
 	})

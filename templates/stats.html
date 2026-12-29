@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Статистика /r/{{.Code}}</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon.png">
+</head>
+<body>
+    <div class="container">
+        <h1>Переходы</h1>
+        <p class="code">/r/{{.Code}}</p>
+        <dl class="stats">
+            <dt>За всё время</dt><dd>{{.Visits}}</dd>
+            <dt>За 24 часа</dt><dd>{{.LastDay}}</dd>
+            <dt>Последний переход</dt>
+            <dd>{{if .LastVisit}}{{.LastVisit.UTC.Format "02.01.2006 15:04 UTC"}}{{else}}—{{end}}</dd>
+            <dt>Срок действия</dt>
+            <dd>{{if .Expired}}Истёк{{else if .ExpiresAt}}До {{.ExpiresAt.UTC.Format "02.01.2006 15:04 UTC"}}{{else}}Бессрочно{{end}}</dd>
+        </dl>
+        <div class="actions">
+            <a class="btn" href="/stats/{{.Code}}">Обновить</a>
+            <a class="btn btn-secondary" href="/">Создать ссылку</a>
+        </div>
+    </div>
+</body>
+</html>

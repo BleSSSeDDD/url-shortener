@@ -68,22 +68,22 @@ func TestCacheWriteFailuresBypassReadsAndWrites(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const target = "https://example.com"
 		dbWrite := new(MockStorageSetter)
-		dbWrite.On("SetNewPair", mock.Anything, target, mock.Anything).Return("abc", nil).Times(5)
+		dbWrite.On("SetNewPair", mock.Anything, target, mock.Anything, Options{}).Return("abc", nil).Times(5)
 		dbRead := new(MockStorageGetter)
-		dbRead.On("GetURLFromCode", mock.Anything, "abc").Return(target, nil).Once()
+		dbRead.On("GetURLFromCode", mock.Anything, "abc").Return(target, nil, nil).Once()
 		writes := new(MockCacheSetter)
-		writes.On("AddToCache", mock.Anything, "abc", target).Return(context.DeadlineExceeded).Times(3)
-		writes.On("AddToCache", mock.Anything, "abc", target).Return(nil).Once()
+		writes.On("AddToCache", mock.Anything, "abc", target, (*time.Time)(nil)).Return(context.DeadlineExceeded).Times(3)
+		writes.On("AddToCache", mock.Anything, "abc", target, (*time.Time)(nil)).Return(nil).Once()
 		reads := new(MockCacheGetter)
 		reads.On("GetFromCache", mock.Anything, "abc").Return(target, nil).Once()
-		get, set := NewURLShortener(reads, writes, dbRead, dbWrite)
+		short := NewURLShortener(reads, writes, dbRead, dbWrite)
 		shorten := func() {
-			code, err := set.Set(t.Context(), target)
+			code, err := short.Set(t.Context(), target, Options{})
 			assert.NoError(t, err)
 			assert.Equal(t, "abc", code)
 		}
 		follow := func() {
-			url, err := get.Get(t.Context(), "abc")
+			url, err := short.Get(t.Context(), "abc")
 			assert.NoError(t, err)
 			assert.Equal(t, target, url)
 		}

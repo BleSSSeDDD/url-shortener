@@ -1,6 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Ссылка готова!</title>
     <link rel="stylesheet" href="/static/style.css">
     <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon.png">
@@ -10,7 +12,7 @@
         <h1>✅ Ссылка готова!</h1>
         
         <div class="result-box">
-            <p>Ваша ссылка успешно сокращена!</p>
+            {{if .ExpiresAt}}<p>Действует до {{.ExpiresAt.UTC.Format "02.01.2006 15:04 UTC"}}</p>{{end}}
             
             <div class="short-url" id="shortUrl">
                 {{.ShortURL}}
@@ -25,6 +27,7 @@
                     🔗 Перейти
                 </a>
                 
+                <a href="/stats/{{.Code}}" class="btn">Статистика</a>
                 <a href="/" class="btn btn-secondary">
                     🏠 Создать ещё
                 </a>
@@ -33,7 +36,7 @@
     </div>
     <script>
         function copyToClipboard() {
-            const shortUrl = document.getElementById('shortUrl').textContent;
+            const shortUrl = document.getElementById('shortUrl').textContent.trim();
             navigator.clipboard.writeText(shortUrl).then(() => {
                 alert('Ссылка скопирована!');
             });

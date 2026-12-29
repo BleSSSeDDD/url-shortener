@@ -1,6 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>URL Shortener</title>
     <link rel="stylesheet" href="/static/style.css">
     <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon.png">
@@ -8,28 +10,27 @@
 <body>
     <div class="container">
         <h1>🔗 Сокращатель ссылок</h1>
-        <p>Вставьте длинную ссылку и получите короткую версию</p>
-        
         <form action="/shorten" method="POST">
             <div class="form-group">
-                <input type="url" name="url" placeholder="https://example.com/very-long-url" required>
+                <label for="url">Длинная ссылка</label>
+                <input id="url" type="url" name="url" maxlength="500" placeholder="https://example.com/very-long-url" required>
+            </div>
+            <div class="form-group">
+                <label for="custom_code">Свой код</label>
+                <input id="custom_code" name="custom_code" maxlength="32" pattern="[a-zA-Z0-9_\-]{1,32}" title="Латиница, цифры, дефис или подчёркивание" placeholder="Сгенерировать автоматически">
+            </div>
+            <div class="form-group">
+                <label for="ttl_seconds">Срок действия</label>
+                <select id="ttl_seconds" name="ttl_seconds">
+                    <option value="">Бессрочно</option>
+                    <option value="3600">1 час</option>
+                    <option value="86400">24 часа</option>
+                    <option value="604800">7 дней</option>
+                    <option value="2592000">30 дней</option>
+                </select>
             </div>
             <button type="submit" class="btn">Сократить ссылку</button>
         </form>
-        <div class="features">
-            <div class="feature">
-                <div class="feature-icon">⚡</div>
-                <div>Мгновенно</div>
-            </div>
-            <div class="feature">
-                <div class="feature-icon">🔒</div>
-                <div>Безопасно</div>
-            </div>
-            <div class="feature">
-                <div class="feature-icon">🆓</div>
-                <div>Бесплатно</div>
-            </div>
-        </div>
     </div>
 </body>
 </html>

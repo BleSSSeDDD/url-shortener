@@ -26,15 +26,15 @@ func NewCache(rdb *redis.Client) (service.CacheGetter, service.CacheSetter) {
 }
 
 // AddToCache stores a url/code pair in the cache.
-func (cache *cache) AddToCache(parentCtx context.Context, code string, url string) error {
+func (cache *cache) AddToCache(parentCtx context.Context, code, url string, expiresAt *time.Time) error {
 	ctx, cancel := context.WithTimeout(parentCtx, RedisTimeout)
 	defer cancel()
 
-	if err := cache.rdb.Set(ctx, code, url, RedisTTL).Err(); err != nil {
-		return err
+	if expiresAt != nil && time.Until(*expiresAt) <= RedisTTL {
+		// An absolute deadline keeps network delays from extending the link's life.
+		return cache.rdb.Do(ctx, "SET", code, url, "PXAT", expiresAt.UnixMilli()).Err()
 	}
-
-	return nil
+	return cache.rdb.Set(ctx, code, url, RedisTTL).Err()
 }
 
 func (cache *cache) GetFromCache(parentCtx context.Context, code string) (url string, err error) {

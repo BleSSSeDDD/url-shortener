@@ -1,6 +1,8 @@
 // Package handlers also defines the structures used by the API.
 package handlers
 
+import "time"
+
 // EndpointInfo describes a single API endpoint.
 type EndpointInfo struct {
 	Path        string `json:"path"`
@@ -32,11 +34,14 @@ type HealthResponse struct {
 
 // ShortenResponse carries a freshly created short code.
 type ShortenResponse struct {
-	ShortURL string `json:"short_url"`
-	Code     string `json:"code"`
+	ShortURL  string     `json:"short_url"`
+	Code      string     `json:"code"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // ShortenRequest is the body of a shorten request.
 type ShortenRequest struct {
-	URL string `json:"url"`
+	URL        string `json:"url"`
+	CustomCode string `json:"custom_code"`
+	TTLSeconds *int   `json:"ttl_seconds"`
 }
