@@ -46,6 +46,10 @@ func TestValidateURL(t *testing.T) {
 	}{
 		{"plain https", "https://example.com/path?x=1", false},
 		{"plain http", "http://example.com", false},
+		{"fragment without path", "https://example.com#pricing", false},
+		{"query and fragment", "https://example.com/path?x=1#notes", false},
+		{"relative fragment", "#pricing", true},
+		{"control character in fragment", "https://example.com#price\n", true},
 		{"no scheme", "example.com", true},
 		{"disallowed scheme javascript", "javascript:alert(1)", true},
 		{"disallowed scheme ftp", "ftp://example.com", true},

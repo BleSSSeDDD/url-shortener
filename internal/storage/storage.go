@@ -26,17 +26,27 @@ func (db *postgres) GetURLFromCode(ctx context.Context, code string) (originalUR
 	return originalURL, err
 }
 
-// SetNewPair inserts a url/code pair. If the url already exists, ON CONFLICT (url)
-// returns the existing code without an error.
+// SetNewPair returns the existing code without rewriting the row on a duplicate.
 func (db *postgres) SetNewPair(ctx context.Context, url string, code string) (string, error) {
 	var resultCode string
 	err := db.postgres.QueryRowContext(ctx,
-		`INSERT INTO urls_and_codes (url, code) VALUES ($1, $2)
-         ON CONFLICT (url) DO UPDATE SET url = EXCLUDED.url
-         RETURNING code`,
+		`WITH inserted AS (
+            INSERT INTO urls_and_codes (url, code) VALUES ($1, $2)
+            ON CONFLICT (url) DO NOTHING
+            RETURNING code
+        )
+        SELECT code FROM inserted
+        UNION ALL
+        SELECT code FROM urls_and_codes WHERE url = $1
+        LIMIT 1`,
 		url, code,
 	).Scan(&resultCode)
 
+	// A concurrent insert can win the conflict after this statement took its
+	// snapshot. A new statement sees the committed row.
+	if err == sql.ErrNoRows {
+		err = db.postgres.QueryRowContext(ctx, "SELECT code FROM urls_and_codes WHERE url = $1", url).Scan(&resultCode)
+	}
 	if err != nil {
 		return "", err
 	}

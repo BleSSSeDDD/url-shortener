@@ -12,7 +12,9 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -28,7 +30,11 @@ func validateURL(raw string) error {
 		return fmt.Errorf("URL is longer than %d characters", maxURLLength)
 	}
 
-	parsed, err := url.ParseRequestURI(raw)
+	if strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return errors.New("URL contains control characters")
+	}
+
+	parsed, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("malformed URL: %w", err)
 	}

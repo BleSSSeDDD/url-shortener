@@ -89,8 +89,6 @@ func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string
 
 		resultCode, seterr := u.storageSetter.SetNewPair(ctx, url, code)
 		if seterr == nil {
-			// Success: either a new pair was inserted, or the url already existed and
-			// ON CONFLICT (url) returned its existing code.
 			// Best effort only: the link is already durable in PostgreSQL.
 			if err := u.cacheSetter.AddToCache(ctx, resultCode, url); err != nil {
 				log.Printf("failed to cache shortened URL: %v", err)
