@@ -43,7 +43,7 @@ var CacheRequests = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: namespace,
 		Name:      "cache_requests_total",
-		Help:      "Cache lookups by result (hit or miss).",
+		Help:      "Cache lookups by result (hit, miss, error or bypass).",
 	},
 	[]string{"result"},
 )

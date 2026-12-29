@@ -49,6 +49,7 @@ type urlShortener struct {
 	storageGetter StorageGetter
 	storageSetter StorageSetter
 	group         singleflight.Group
+	breaker       cacheBreaker
 }
 
 // NewURLShortener builds a URLShortener and returns a pointer to it.
@@ -90,9 +91,7 @@ func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string
 		resultCode, seterr := u.storageSetter.SetNewPair(ctx, url, code)
 		if seterr == nil {
 			// Best effort only: the link is already durable in PostgreSQL.
-			if err := u.cacheSetter.AddToCache(ctx, resultCode, url); err != nil {
-				log.Printf("failed to cache shortened URL: %v", err)
-			}
+			u.cacheURL(ctx, resultCode, url)
 			metrics.URLsShortenedTotal.Inc()
 			return resultCode, nil
 		}
@@ -110,17 +109,45 @@ func (u *urlShortener) Set(ctx context.Context, url string) (shortenedURL string
 	return "", fmt.Errorf("failed to generate a unique code in %d attempts", MaxAttempts)
 }
 
+func (u *urlShortener) cacheURL(ctx context.Context, code, url string) {
+	if ctx.Err() != nil {
+		return
+	}
+	generation, ok := u.breaker.allow()
+	if !ok {
+		return
+	}
+	err := u.cacheSetter.AddToCache(ctx, code, url)
+	u.breaker.record(ctx, generation, err)
+	if err != nil {
+		log.Printf("failed to cache shortened URL: %v", err)
+	}
+}
+
 // Returns the stored URL, or an empty string and an error when it is absent.
 func (u *urlShortener) Get(ctx context.Context, shortCode string) (string, error) {
-	originalURL, err := u.cacheGetter.GetFromCache(ctx, shortCode)
-	if err == nil {
-		metrics.CacheRequests.WithLabelValues("hit").Inc()
-		return originalURL, nil
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	metrics.CacheRequests.WithLabelValues("miss").Inc()
-
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	refill := false
+	if generation, ok := u.breaker.allow(); ok {
+		url, err := u.cacheGetter.GetFromCache(ctx, shortCode)
+		u.breaker.record(ctx, generation, err)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		switch {
+		case err == nil:
+			metrics.CacheRequests.WithLabelValues("hit").Inc()
+			return url, nil
+		case errors.Is(err, ErrCacheMiss):
+			metrics.CacheRequests.WithLabelValues("miss").Inc()
+			refill = true
+		default:
+			metrics.CacheRequests.WithLabelValues("error").Inc()
+		}
+	} else {
+		metrics.CacheRequests.WithLabelValues("bypass").Inc()
 	}
 
 	result := u.group.DoChan(shortCode, func() (any, error) {
@@ -132,10 +159,8 @@ func (u *urlShortener) Get(ctx context.Context, shortCode string) (string, error
 			return "", dbErr
 		}
 		// Only refill a healthy cache, once per group of concurrent requests.
-		if errors.Is(err, ErrCacheMiss) {
-			if cacheErr := u.cacheSetter.AddToCache(lookup, shortCode, url); cacheErr != nil {
-				log.Printf("failed to store the value in cache: %v", cacheErr)
-			}
+		if refill {
+			u.cacheURL(lookup, shortCode, url)
 		}
 		return url, nil
 	})
