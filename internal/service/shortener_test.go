@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/lib/pq"
@@ -81,6 +82,41 @@ type MockStorageGetter struct {
 func (m *MockStorageGetter) GetURLFromCode(ctx context.Context, code string) (string, error) {
 	args := m.Called(ctx, code)
 	return args.String(0), args.Error(1)
+}
+
+func TestCancelOneRedirectKeepsSharedLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const target = "https://example.com"
+		cache := new(MockCacheGetter)
+		cache.On("GetFromCache", mock.Anything, "abc").Return("", ErrCacheMiss)
+		refill := new(MockCacheSetter)
+		refill.On("AddToCache", mock.Anything, "abc", target).Return(nil).Once()
+		release := make(chan struct{})
+		store := new(MockStorageGetter)
+		store.On("GetURLFromCode", mock.Anything, "abc").Run(func(args mock.Arguments) {
+			<-release
+			assert.NoError(t, args.Get(0).(context.Context).Err())
+		}).Return(target, nil).Once()
+		getter, _ := NewURLShortener(cache, refill, store, nil)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			_, err := getter.Get(ctx, "abc")
+			assert.ErrorIs(t, err, context.Canceled)
+		}()
+		synctest.Wait()
+		go func() {
+			url, err := getter.Get(t.Context(), "abc")
+			assert.NoError(t, err)
+			assert.Equal(t, target, url)
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		refill.AssertExpectations(t)
+	})
 }
 
 type MockStorageSetter struct {
